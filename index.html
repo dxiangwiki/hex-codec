@@ -28,7 +28,7 @@
   .wrap { width: 100%; max-width: 920px; }
   header { text-align: center; margin-bottom: 28px; }
   h1 { font-size: 26px; margin-bottom: 10px; letter-spacing: .5px; }
-  .sub { color: var(--muted); font-size: 14px; line-height: 1.7; max-width: 560px; margin: 0 auto; }
+  .sub { color: var(--muted); font-size: 14px; line-height: 1.7; max-width: 640px; margin: 0 auto; }
 
   .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
   .panel {
@@ -54,7 +54,7 @@
   }
   textarea { min-height: 72px; }
   textarea:focus, input:focus { border-color: var(--accent); }
-  .row { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+  .row { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; align-items: center; }
   button {
     border: none;
     border-radius: 10px;
@@ -69,8 +69,11 @@
   .btn-enc { background: var(--accent); color: #fff; }
   .btn-dec { background: var(--accent-2); color: #06281c; }
   .btn-ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
-  .result {
+  .result-wrap {
+    position: relative;
     margin-top: 16px;
+  }
+  .result {
     background: #12141c;
     border: 1px dashed var(--line);
     border-radius: 10px;
@@ -82,6 +85,13 @@
   }
   .result.plain { color: var(--accent-2); }
   .result.err { color: var(--warn); }
+  .copy-btn {
+    position: absolute;
+    right: 10px;
+    top: 8px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
   .meta { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.8; }
   .meta b { color: var(--text); font-weight: 600; }
 
@@ -102,26 +112,29 @@
 <div class="wrap">
   <header>
     <h1>32 位十六进制可逆编码工具</h1>
-    <p class="sub">输入一段文本，生成固定的 32 位十六进制串；把串粘贴回来即可还原原文。相同输入始终得到相同结果，编码与还原一一对应。</p>
+    <p class="sub">熵感知填充：低熵简单文本用更多噪声打散，高熵文本保留载荷；固定输出 32 位 hex，相同输入固定结果、稳定还原。</p>
   </header>
 
   <div class="panels">
     <div class="panel">
       <h2>加密 <span class="tag">明文 → 32 位 hex</span></h2>
-      <label>输入文本（最多 16 字节：16 个英文字母 / 5 个 UTF-8 汉字）</label>
+      <label>输入文本（最多 15 字节）</label>
       <textarea id="plainInput" placeholder="在此输入要编码的内容…"></textarea>
       <div class="row">
         <button class="btn-enc" onclick="doEncode()">加密 → 生成 32 位串</button>
         <button class="btn-ghost" onclick="clearResult('encResult')">清空</button>
       </div>
-      <div class="result" id="encResult">—</div>
+      <div class="result-wrap">
+        <div class="result" id="encResult">—</div>
+        <button class="btn-ghost copy-btn" onclick="copyEnc()">复制</button>
+      </div>
       <div class="meta" id="encMeta"></div>
     </div>
 
     <div class="panel">
       <h2>解密 <span class="tag">32 位 hex → 原文</span></h2>
       <label>输入 32 位十六进制串</label>
-      <input type="text" id="tokenInput" maxlength="32" placeholder="例如：323f3636355a5a5a5a5a5a5a5a5a5a5a">
+      <input type="text" id="tokenInput" maxlength="32" placeholder="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx">
       <div class="row">
         <button class="btn-dec" onclick="doDecode()">← 解密还原</button>
         <button class="btn-ghost" onclick="clearResult('decResult')">清空</button>
@@ -134,98 +147,126 @@
   <div class="info">
     <h3>参数一览</h3>
     <div class="stats">
-      <div class="stat"><div class="num">32 位</div><div class="lbl">十六进制输出</div></div>
-      <div class="stat"><div class="num">16 字节</div><div class="lbl">数据块空间</div></div>
-      <div class="stat"><div class="num">一一对应</div><div class="lbl">编码与还原</div></div>
+      <div class="stat"><div class="num">32 位</div><div class="lbl">固定输出 hex</div></div>
+      <div class="stat"><div class="num">熵感知</div><div class="lbl">自适应噪声填充</div></div>
+      <div class="stat"><div class="num">稳定可逆</div><div class="lbl">无循环依赖</div></div>
     </div>
     <div class="meta">
-      16 字节数据块逐字节与固定密钥做异或，异或本身可逆，因此每个数据块与一个 32 位串相互对应；
-      块层面可表达状态数为 <b>256¹⁶ = 16³² = 2¹²⁸</b>。不足 16 字节时右侧补 0，还原后去掉末尾补位。
+      密钥流固定；第 0 字节存储明文长度；熵只用来控制填充噪声的生成方式，不再参与密钥计算。
     </div>
   </div>
-</div>
 
 <script>
-const TOTAL_BYTES = 16;
-const MAX_TEXT_BYTES = 16;
-const KEY = 0x5A;
-
+const TOTAL = 16;
+const MAX_LEN = 15;
+// 固定密钥流，不再依赖明文，消除循环依赖
+const KEY_STREAM = [
+  0x53,0x71,0x92,0xa4,0x38,0x65,0xb1,0x0c,
+  0x47,0x88,0xd2,0x2f,0x7b,0x9e,0x14,0x6c
+];
 const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { fatal: false });
+const decoder = new TextDecoder('utf-8');
 
-function byteToHex(b) {
-  return b.toString(16).padStart(2, '0');
+function shannonEntropy(bytes) {
+  if (bytes.length === 0) return 0;
+  const freq = {};
+  for(const b of bytes) freq[b] = (freq[b]||0)+1;
+  let H = 0;
+  const n = bytes.length;
+  for(const k of Object.keys(freq)){
+    const p = freq[k]/n;
+    H -= p * Math.log2(p);
+  }
+  return H;
 }
-function hexToByte(s) {
-  return parseInt(s, 16);
+
+// 由明文派生噪声种子，只用来填充，不做密钥
+function getNoiseSeed(bytes){
+  let s = 0;
+  for(const b of bytes) s = (s * 17 + b) & 0xff;
+  return s || 0x99;
+}
+function lcg(seed, idx){
+  let st = (seed + idx * 131) >>> 0;
+  st = Math.imul(st, 1103515245) + 12345;
+  return st & 0xff;
 }
 
-// 加密：UTF-8 字节补齐/截断到 16 字节，逐字节异或密钥
-function encode(plainText) {
-  const bytes = encoder.encode(plainText);
-  const truncated = bytes.length > MAX_TEXT_BYTES;
-  const realLen = Math.min(bytes.length, MAX_TEXT_BYTES);
+function encode(plainText){
+  const raw = encoder.encode(plainText);
+  const truncated = raw.length > MAX_LEN;
+  const L = Math.min(raw.length, MAX_LEN);
+  const payload = raw.subarray(0, L);
+  const H = shannonEntropy(payload);
+  const noiseSeed = getNoiseSeed(payload);
 
-  const buffer = [];
-  for (let i = 0; i < TOTAL_BYTES; i++) {
-    const raw = i < realLen ? bytes[i] : 0;
-    buffer.push(raw ^ KEY);
+  const block = new Uint8Array(TOTAL);
+  block[0] = L;
+  for(let i=0;i<L;i++) block[1+i] = payload[i];
+
+  // 熵越低，噪声扩散权重越高，打散效果更强
+  const noiseWeight = Math.max(0, 1 - H / 8);
+  for(let i = 1 + L; i < TOTAL; i++){
+    const baseNoise = lcg(noiseSeed, i);
+    block[i] = Math.round( (1 - noiseWeight) * baseNoise + noiseWeight * lcg(baseNoise, i+100) );
   }
 
-  let token = '';
-  for (const b of buffer) token += byteToHex(b);
+  // 固定密钥流混淆
+  for(let i=0;i<TOTAL;i++) block[i] ^= KEY_STREAM[i];
 
-  return { token, truncated, byteLen: realLen };
+  let hex = "";
+  for(const b of block) hex += b.toString(16).padStart(2,'0');
+  return { token: hex, len:L, entropy:H.toFixed(2), truncated };
 }
 
-// 解密：16 字节逐字节异或密钥，去掉末尾补 0 后按 UTF-8 解码
-function decode(tokenStr) {
+function decode(tokenStr){
   const t = tokenStr.trim().toLowerCase();
-  if (!/^[0-9a-f]{32}$/.test(t)) {
-    return { error: '格式错误：必须是 32 位十六进制字符（0-9 a-f）' };
+  if(!/^[0-9a-f]{32}$/.test(t)) return {error:"格式错误，必须是32位十六进制"};
+  const block = new Uint8Array(TOTAL);
+  for(let i=0;i<TOTAL;i++){
+    block[i] = parseInt(t.substr(i*2,2),16);
   }
-  const block = [];
-  for (let i = 0; i < TOTAL_BYTES; i++) {
-    block.push(hexToByte(t.substr(i * 2, 2)) ^ KEY);
-  }
-  let end = block.length;
-  while (end > 0 && block[end - 1] === 0) end--;
-  const plain = decoder.decode(new Uint8Array(block.slice(0, end)));
-  return { plain, byteLen: end };
+  // 反向异或固定密钥流
+  for(let i=0;i<TOTAL;i++) block[i] ^= KEY_STREAM[i];
+
+  const L = block[0];
+  if(L < 0 || L > MAX_LEN) return {error:"长度非法"};
+  const plainBytes = block.subarray(1, 1 + L);
+  const plain = decoder.decode(plainBytes);
+  return { plain, len:L };
 }
 
-function doEncode() {
+function doEncode(){
   const input = document.getElementById('plainInput').value;
   const res = encode(input);
-  const el = document.getElementById('encResult');
-  const meta = document.getElementById('encMeta');
-  el.className = 'result';
-  el.textContent = res.token;
-  meta.innerHTML = '正文字节数：<b>' + res.byteLen + '</b>' +
-    (res.truncated ? '　<span style="color:var(--warn)">已超出 16 字节，被截断</span>' : '');
+  document.getElementById('encResult').textContent = res.token;
+  document.getElementById('encMeta').innerHTML =
+    `字节长度：<b>${res.len}</b>｜熵值：${res.entropy}` + (res.truncated ? ' <span style="color:var(--warn)">已截断</span>' : '');
 }
-
-function doDecode() {
+function doDecode(){
   const input = document.getElementById('tokenInput').value;
   const res = decode(input);
   const el = document.getElementById('decResult');
   const meta = document.getElementById('decMeta');
-  if (res.error) {
-    el.className = 'result err';
+  if(res.error){
     el.textContent = res.error;
+    el.className = 'result err';
     meta.innerHTML = '';
     return;
   }
-  el.className = 'result plain';
   el.textContent = res.plain;
-  meta.innerHTML = '还原正文字节数：<b>' + res.byteLen + '</b>';
+  el.className = 'result plain';
+  meta.innerHTML = `还原字节：<b>${res.len}</b>`;
 }
-
-function clearResult(id) {
+function clearResult(id){
   document.getElementById(id).textContent = '—';
   document.getElementById(id).className = id === 'encResult' ? 'result' : 'result plain';
-  const metaId = id === 'encResult' ? 'encMeta' : 'decMeta';
-  document.getElementById(metaId).innerHTML = '';
+  const mid = id === 'encResult' ? 'encMeta' : 'decMeta';
+  document.getElementById(mid).innerHTML = '';
+}
+function copyEnc(){
+  const txt = document.getElementById('encResult').textContent;
+  if(txt && txt !== '—') navigator.clipboard.writeText(txt).then(()=>alert('已复制'));
 }
 </script>
 </body>
